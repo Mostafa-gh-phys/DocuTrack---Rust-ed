@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 use tauri::AppHandle;
-use url::Url;
 
 const MAX_APPIMAGE_DOWNLOAD_BYTES: usize = 350 * 1024 * 1024;
 
@@ -42,14 +41,21 @@ pub fn sanitize_github_repo(raw: Option<&str>) -> Result<String, String> {
     let cleaned = candidate
         .trim_start_matches("https://github.com/")
         .trim_start_matches("http://github.com/")
+        .trim_end_matches(".git")
         .trim_matches('/');
     let parts: Vec<&str> = cleaned.split('/').collect();
     if parts.len() != 2
         || parts[0].is_empty()
         || parts[1].is_empty()
+        || parts[0] == "."
+        || parts[0] == ".."
+        || parts[1] == "."
+        || parts[1] == ".."
+        || parts[0].contains("..")
+        || parts[1].contains("..")
         || !parts[0]
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         || !parts[1]
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
@@ -166,8 +172,6 @@ mod futures_util_stub {
 #[derive(Debug, Deserialize)]
 struct LatestManifestPlatform {
     url: String,
-    #[serde(default)]
-    signature: Option<String>,
     #[serde(default)]
     sha256: Option<String>,
 }
@@ -520,7 +524,14 @@ mod tests {
             sanitize_github_repo(Some("https://github.com/Mostafa-gh-phys/DocuTrack/")).unwrap(),
             "Mostafa-gh-phys/DocuTrack"
         );
+        assert_eq!(
+            sanitize_github_repo(Some("Mostafa-gh-phys/DocuTrack.git")).unwrap(),
+            "Mostafa-gh-phys/DocuTrack"
+        );
         assert!(sanitize_github_repo(Some("../evil")).is_err());
+        assert!(sanitize_github_repo(Some("owner/..")).is_err());
+        assert!(sanitize_github_repo(Some("./repo")).is_err());
+        assert!(sanitize_github_repo(Some("owner/evil..name")).is_err());
     }
 
     #[test]

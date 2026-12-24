@@ -205,7 +205,7 @@ jobs:
           SHA=$(sha256sum "release-assets/${ASSET_NAME}" | awk '{print $1}')
           echo "${SHA}  ${ASSET_NAME}" > "release-assets/${ASSET_NAME}.sha256"
 
-          node -e "
+          ASSET_NAME="$ASSET_NAME" SHA="$SHA" node -e "
             const fs = require('fs');
             const manifest = {
               version: process.env.TARGET_SEMVER,
@@ -222,7 +222,7 @@ jobs:
               }
             };
             fs.writeFileSync('release-assets/latest.json', JSON.stringify(manifest, null, 2) + '\n');
-          " ASSET_NAME="$ASSET_NAME" SHA="$SHA"
+          "
           ls -lh release-assets
           cat release-assets/latest.json
 
