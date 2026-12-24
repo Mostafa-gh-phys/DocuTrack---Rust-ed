@@ -1,0 +1,6 @@
+{
+  "name": "DocuTrack",
+  "description": "DocuTrack — Multi-format document library and deep reader for PDF, EPUB, and DjVu with native Rust desktop engine, annotations, offline mode, study courses, and automatic updates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

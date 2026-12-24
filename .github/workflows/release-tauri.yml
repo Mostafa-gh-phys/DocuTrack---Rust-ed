@@ -1,0 +1,266 @@
+name: Release DocuTrack Linux AppImage
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'tauri-v*'
+      - 'edition-*'
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: 'Arbitrary edition number or label (e.g. 2.0.0, 42, 2026.12.1, 3.0-aurora)'
+        required: true
+        default: '1.1.0'
+        type: string
+      semver:
+        description: 'Optional SemVer override for Cargo/Tauri (auto-derived from edition if blank)'
+        required: false
+        default: ''
+        type: string
+      channel:
+        description: 'Release channel'
+        required: true
+        default: 'stable'
+        type: choice
+        options:
+          - stable
+          - beta
+          - nightly
+      release_notes:
+        description: 'Optional release notes summary'
+        required: false
+        default: ''
+        type: string
+      publish_release:
+        description: 'Publish GitHub Release with AppImage & latest.json auto-update manifest'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Resolve Arbitrary Edition & SemVer
+    runs-on: ubuntu-22.04
+    outputs:
+      edition: ${{ steps.resolve.outputs.edition }}
+      semver: ${{ steps.resolve.outputs.semver }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      channel: ${{ steps.resolve.outputs.channel }}
+      notes: ${{ steps.resolve.outputs.notes }}
+    steps:
+      - name: Resolve edition metadata
+        id: resolve
+        shell: bash
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_EDITION: ${{ inputs.edition }}
+          INPUT_SEMVER: ${{ inputs.semver }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const refName = (process.env.GITHUB_REF_NAME || '').trim();
+            const inputEdition = (process.env.INPUT_EDITION || '').trim();
+            const inputSemver = (process.env.INPUT_SEMVER || '').trim();
+            const channel = (process.env.INPUT_CHANNEL || 'stable').trim() || 'stable';
+
+            let rawEdition = inputEdition || refName || '1.0.0';
+            rawEdition = rawEdition.replace(/^(tauri-v|edition-|v)/i, '');
+            const safeEdition = rawEdition.replace(/[^0-9A-Za-z._-]/g, '-').replace(/^-+|-+$/g, '') || '1.0.0';
+
+            function toSemver(candidate, override) {
+              const src = (override || candidate).trim().replace(/^v/i, '');
+              if (/^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$/.test(src)) {
+                return src;
+              }
+              const nums = src.match(/\d+/g) || [];
+              const major = nums[0] ? String(Number(nums[0])) : '1';
+              const minor = nums[1] ? String(Number(nums[1])) : '0';
+              const patch = nums[2] ? String(Number(nums[2])) : '0';
+              const suffixMatch = src.match(/[a-zA-Z][0-9A-Za-z.-]*/);
+              const pre = suffixMatch ? '-' + suffixMatch[0].replace(/[^0-9A-Za-z.-]/g, '-') : '';
+              return major + '.' + minor + '.' + patch + pre;
+            }
+
+            const semver = toSemver(safeEdition, inputSemver);
+            const releaseTag = refName && (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch')
+              ? refName
+              : ('edition-' + safeEdition);
+            const notes = (process.env.INPUT_NOTES || '').trim() ||
+              ('DocuTrack Edition ' + safeEdition + ' (' + channel + ') — Native Rust + Tauri 2.0 Linux AppImage with GitHub Releases auto-update support.');
+
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, 'edition=' + safeEdition + '\n');
+            fs.appendFileSync(out, 'semver=' + semver + '\n');
+            fs.appendFileSync(out, 'release_tag=' + releaseTag + '\n');
+            fs.appendFileSync(out, 'channel=' + channel + '\n');
+            fs.appendFileSync(out, 'notes=' + notes.replace(/\r?\n/g, ' ') + '\n');
+            console.log({ edition: safeEdition, semver, releaseTag, channel });
+          "
+
+  build-linux-appimage:
+    name: Build & Test Rust Linux AppImage
+    needs: prepare
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux WebKitGTK & AppImage dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libfuse2 \
+            squashfs-tools \
+            file
+
+      - name: Install frontend dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Sync arbitrary edition & SemVer into Cargo, Tauri & package.json
+        env:
+          TARGET_SEMVER: ${{ needs.prepare.outputs.semver }}
+          TARGET_EDITION: ${{ needs.prepare.outputs.edition }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const v = process.env.TARGET_SEMVER;
+            const confPath = 'src-tauri/tauri.conf.json';
+            const conf = JSON.parse(fs.readFileSync(confPath, 'utf8'));
+            conf.version = v;
+            fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + '\n');
+
+            const cargoPath = 'src-tauri/Cargo.toml';
+            let cargo = fs.readFileSync(cargoPath, 'utf8');
+            cargo = cargo.replace(/^version\s*=\s*\"[^\"]+\"/m, 'version = \"' + v + '\"');
+            fs.writeFileSync(cargoPath, cargo);
+          "
+
+      - name: Generate Tauri desktop icons
+        run: npx --yes @tauri-apps/cli@^2 icon public/pwa-512x512.png
+
+      - name: Run TypeScript typecheck & frontend tests
+        run: |
+          npm run lint
+          for test_file in src/utils/*.test.ts; do
+            npx --yes tsx --test "$test_file"
+          done
+
+      - name: Run Rust unit tests
+        env:
+          DOCUTRACK_EDITION: ${{ needs.prepare.outputs.edition }}
+          DOCUTRACK_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          DOCUTRACK_GITHUB_REPO: ${{ github.repository }}
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build frontend bundle
+        run: npm run build
+
+      - name: Build Linux AppImage with Rust + Tauri 2.0
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          DOCUTRACK_EDITION: ${{ needs.prepare.outputs.edition }}
+          DOCUTRACK_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          DOCUTRACK_GITHUB_REPO: ${{ github.repository }}
+        run: npx --yes @tauri-apps/cli@^2 build --bundles appimage
+
+      - name: Package AppImage, SHA-256 & latest.json auto-update manifest
+        env:
+          TARGET_EDITION: ${{ needs.prepare.outputs.edition }}
+          TARGET_SEMVER: ${{ needs.prepare.outputs.semver }}
+          TARGET_TAG: ${{ needs.prepare.outputs.release_tag }}
+          TARGET_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          TARGET_NOTES: ${{ needs.prepare.outputs.notes }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          mkdir -p release-assets
+          RAW_APPIMAGE=$(ls -1 src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)
+          ASSET_NAME="DocuTrack-${TARGET_EDITION}-linux-x86_64.AppImage"
+          cp "$RAW_APPIMAGE" "release-assets/${ASSET_NAME}"
+          chmod +x "release-assets/${ASSET_NAME}"
+
+          SHA=$(sha256sum "release-assets/${ASSET_NAME}" | awk '{print $1}')
+          echo "${SHA}  ${ASSET_NAME}" > "release-assets/${ASSET_NAME}.sha256"
+
+          node -e "
+            const fs = require('fs');
+            const manifest = {
+              version: process.env.TARGET_SEMVER,
+              edition: process.env.TARGET_EDITION,
+              tag: process.env.TARGET_TAG,
+              channel: process.env.TARGET_CHANNEL,
+              notes: process.env.TARGET_NOTES,
+              pub_date: new Date().toISOString(),
+              platforms: {
+                'linux-x86_64': {
+                  url: 'https://github.com/' + process.env.REPO_SLUG + '/releases/download/' + encodeURIComponent(process.env.TARGET_TAG) + '/' + encodeURIComponent(process.env.ASSET_NAME),
+                  sha256: process.env.SHA
+                }
+              }
+            };
+            fs.writeFileSync('release-assets/latest.json', JSON.stringify(manifest, null, 2) + '\n');
+          " ASSET_NAME="$ASSET_NAME" SHA="$SHA"
+          ls -lh release-assets
+          cat release-assets/latest.json
+
+      - name: Upload Linux AppImage & updater manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: docutrack-linux-appimage-${{ needs.prepare.outputs.edition }}
+          if-no-files-found: error
+          path: release-assets/*
+
+  publish-release:
+    name: Publish GitHub Release (${{ needs.prepare.outputs.release_tag }})
+    needs: [prepare, build-linux-appimage]
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_release == true || inputs.publish_release == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download AppImage release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: docutrack-linux-appimage-${{ needs.prepare.outputs.edition }}
+          path: release-assets
+
+      - name: Publish GitHub Release with AppImage & latest.json
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: DocuTrack Edition ${{ needs.prepare.outputs.edition }}
+          body: |
+            ${{ needs.prepare.outputs.notes }}
+
+            - **Edition**: `${{ needs.prepare.outputs.edition }}` (`${{ needs.prepare.outputs.semver }}`)
+            - **Channel**: `${{ needs.prepare.outputs.channel }}`
+            - **Auto-Updates**: `latest.json` is attached so installed AppImage builds update directly from GitHub Releases with SHA-256 verification.
+          prerelease: ${{ needs.prepare.outputs.channel != 'stable' }}
+          files: |
+            release-assets/*.AppImage
+            release-assets/*.sha256
+            release-assets/latest.json

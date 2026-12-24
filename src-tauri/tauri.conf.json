@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DocuTrack",
+  "version": "1.0.0",
+  "identifier": "app.docutrack.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:3000",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "DocuTrack",
+        "width": 1400,
+        "height": 880,
+        "minWidth": 920,
+        "minHeight": 620,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "capabilities": ["default"],
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["appimage"],
+    "category": "Education",
+    "shortDescription": "Fast, minimal PDF, EPUB & DjVu library and deep reader",
+    "longDescription": "DocuTrack Rust + Tauri 2.0 desktop edition with embedded SQLite FTS5 storage, OS folder watching, SHA-256 deduplication, PDFium rendering, translation, study courses, and GitHub Releases auto-updates.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  }
+}
